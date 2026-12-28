@@ -128,6 +128,11 @@ module OutboxRepository =
                     set status = 'in_flight',
                         locked_by = @locked_by,
                         locked_until = @locked_until,
+                        attempts = case
+                            when status = 'in_flight' and locked_until is not null and locked_until <= @now
+                                then attempts + 1
+                            else attempts
+                        end,
                         updated_at = @now
                     where id in (
                         select id
@@ -156,7 +161,12 @@ module OutboxRepository =
             return List.ofSeq rows
         }
 
-    let markDone (dataSource: NpgsqlDataSource) (messageId: Guid) (now: DateTimeOffset) =
+    let markDone
+        (dataSource: NpgsqlDataSource)
+        (messageId: Guid)
+        (leaseOwner: string)
+        (now: DateTimeOffset)
+        : Task<bool> =
         task {
             use! connection = dataSource.OpenConnectionAsync().AsTask()
 
@@ -170,12 +180,15 @@ module OutboxRepository =
                         locked_by = null,
                         locked_until = null,
                         updated_at = @now
-                    where id = @id and status = 'in_flight'
+                    where id = @id
+                      and status = 'in_flight'
+                      and locked_by = @locked_by
                     """,
                     connection
                 )
 
             Sql.addParameter command "id" messageId
+            Sql.addParameter command "locked_by" leaseOwner
             Sql.addParameter command "now" now
             let! rows = command.ExecuteNonQueryAsync()
             return rows = 1
@@ -184,11 +197,12 @@ module OutboxRepository =
     let markFailed
         (dataSource: NpgsqlDataSource)
         (messageId: Guid)
+        (leaseOwner: string)
         (maxAttempts: int)
         (error: string)
         (nextRunAt: DateTimeOffset)
         (now: DateTimeOffset)
-        =
+        : Task<string option> =
         task {
             use! connection = dataSource.OpenConnectionAsync().AsTask()
 
@@ -203,19 +217,26 @@ module OutboxRepository =
                         locked_by = null,
                         locked_until = null,
                         updated_at = @now
-                    where id = @id and status = 'in_flight'
+                    where id = @id
+                      and status = 'in_flight'
+                      and locked_by = @locked_by
                     returning status
                     """,
                     connection
                 )
 
             Sql.addParameter command "id" messageId
+            Sql.addParameter command "locked_by" leaseOwner
             Sql.addParameter command "max_attempts" maxAttempts
             Sql.addParameter command "last_error" error
             Sql.addParameter command "next_run_at" nextRunAt
             Sql.addParameter command "now" now
             let! value = command.ExecuteScalarAsync()
-            return value :?> string
+
+            if isNull value || value = box DBNull.Value then
+                return None
+            else
+                return Some(value :?> string)
         }
 
     let listDead (dataSource: NpgsqlDataSource) (limit: int) : Task<DeadOutboxMessage list> =

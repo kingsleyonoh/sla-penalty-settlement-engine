@@ -74,6 +74,18 @@ type EcosystemOutboxDispatcherTests(fixture: PostgresFixture) =
             if isNull value || value = box DBNull.Value then return "" else return string value
         }
 
+    let scalarInt sql (parameters: (string * obj) list) =
+        task {
+            use! connection = fixture.DataSource.OpenConnectionAsync().AsTask()
+            use command = new NpgsqlCommand(sql, connection)
+
+            for name, value in parameters do
+                command.Parameters.AddWithValue(name, value) |> ignore
+
+            let! value = command.ExecuteScalarAsync()
+            return Convert.ToInt32 value
+        }
+
     let seedReadySettlement () =
         task {
             let clauseId = Guid.NewGuid()
@@ -357,6 +369,59 @@ type EcosystemOutboxDispatcherTests(fixture: PostgresFixture) =
                 scalarString "select status from settlements where id = @id" [ "id", settlementId :> obj ]
 
             settlementStatus |> should equal "failed"
+
+            // Clean up dead row so other tests checking outbox dead count remain clean
+            do! execute "update outbox set status = 'done' where id = @id" [ "id", outboxId :> obj ]
+        }
+
+    [<Fact>]
+    member _.``running OutboxDeadLetterReaperJob twice does not increment retry_count on already failed settlement``() : Task =
+        task {
+            let now = DateTimeOffset.Parse "2026-08-03T12:00:00Z"
+            let! settlementId = seedReadySettlement ()
+
+            let! posted =
+                SettlementPoster.postReadySettlement
+                    fixture.DataSource
+                    acmeScope
+                    { InvoiceReconEnabled = true
+                      LocalPdfDirectory = None }
+                    settlementId
+                    now
+
+            let outboxId =
+                match posted with
+                | SettlementPoster.EnqueuedInvoiceRecon id -> id
+                | other -> failwithf "Expected EnqueuedInvoiceRecon, got %A" other
+
+            do!
+                execute
+                    "update outbox set status = 'dead', last_error = 'permanent upstream 500', updated_at = @now where id = @id"
+                    [ "id", outboxId :> obj; "now", now :> obj ]
+
+            let! firstReap = OutboxDeadLetterReaperJob.executeReap fixture.DataSource now
+            firstReap |> should equal 1
+
+            let! statusAfterFirst =
+                scalarString "select status from settlements where id = @id" [ "id", settlementId :> obj ]
+
+            let! retriesAfterFirst =
+                scalarInt "select retry_count from settlements where id = @id" [ "id", settlementId :> obj ]
+
+            statusAfterFirst |> should equal "failed"
+            retriesAfterFirst |> should equal 1
+
+            let! secondReap = OutboxDeadLetterReaperJob.executeReap fixture.DataSource (now.AddMinutes 5.0)
+            secondReap |> should equal 0
+
+            let! statusAfterSecond =
+                scalarString "select status from settlements where id = @id" [ "id", settlementId :> obj ]
+
+            let! retriesAfterSecond =
+                scalarInt "select retry_count from settlements where id = @id" [ "id", settlementId :> obj ]
+
+            statusAfterSecond |> should equal "failed"
+            retriesAfterSecond |> should equal retriesAfterFirst
 
             // Clean up dead row so other tests checking outbox dead count remain clean
             do! execute "update outbox set status = 'done' where id = @id" [ "id", outboxId :> obj ]

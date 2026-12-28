@@ -27,6 +27,7 @@ module OutboxDeadLetterReaperJob =
     let executeReap (dataSource: NpgsqlDataSource) (_now: DateTimeOffset) : Task<int> =
         task {
             let! deadMessages = OutboxRepository.listDead dataSource 100
+            let mutable transitioned = 0
 
             for message in deadMessages do
                 if
@@ -38,11 +39,12 @@ module OutboxDeadLetterReaperJob =
                         let scope = TenantScope.create message.TenantId
                         let err = message.LastError |> Option.defaultValue "outbox_dead_lettered"
 
-                        let! _ =
-                            SettlementPostingRepository.recordPostingFailure dataSource scope settlementId err true
+                        let! updated =
+                            SettlementPostingRepository.markDeadLetterFailed dataSource scope settlementId err
 
-                        ()
+                        if updated then
+                            transitioned <- transitioned + 1
                     | None -> ()
 
-            return deadMessages.Length
+            return transitioned
         }

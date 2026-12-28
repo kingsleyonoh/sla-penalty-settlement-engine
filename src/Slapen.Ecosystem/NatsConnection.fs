@@ -58,11 +58,82 @@ module NatsConnection =
             return client
         }
 
+    let private isStreamNotFound (ex: NatsJSApiException) =
+        not (isNull ex.Error)
+        && (ex.Error.Code = 404 || ex.Error.ErrCode = 10059)
+
+    let private subjectMatchesPattern (pattern: string) (subject: string) =
+        if String.Equals(pattern, subject, StringComparison.Ordinal) then
+            true
+        else
+            let patternTokens = pattern.Split('.')
+            let subjectTokens = subject.Split('.')
+
+            let rec loop pi si =
+                if pi = patternTokens.Length then
+                    si = subjectTokens.Length
+                else
+                    match patternTokens[pi] with
+                    | ">" -> si < subjectTokens.Length
+                    | _ when si >= subjectTokens.Length -> false
+                    | "*" -> loop (pi + 1) (si + 1)
+                    | token ->
+                        String.Equals(token, subjectTokens[si], StringComparison.Ordinal)
+                        && loop (pi + 1) (si + 1)
+
+            loop 0 0
+
+    let private mergeSubjectIfNeeded (js: INatsJSContext) (stream: INatsJSStream) (subject: string) (ct: CancellationToken) =
+        task {
+            let existingSubjects =
+                if isNull stream.Info || isNull stream.Info.Config || isNull stream.Info.Config.Subjects then
+                    [||]
+                else
+                    stream.Info.Config.Subjects |> Seq.toArray
+
+            let alreadyCovered =
+                existingSubjects
+                |> Array.exists (fun pattern -> subjectMatchesPattern pattern subject)
+
+            if not alreadyCovered then
+                let updatedConfig = stream.Info.Config
+                updatedConfig.Subjects <- Array.append existingSubjects [| subject |]
+                let! _updated = js.UpdateStreamAsync(updatedConfig, ct)
+                return ()
+        }
+
     let private ensureStream (js: INatsJSContext) (streamName: string) (subject: string) (ct: CancellationToken) =
         task {
-            let streamConfig = StreamConfig(streamName, [| subject |])
-            let! _stream = js.CreateOrUpdateStreamAsync(streamConfig, ct)
-            return ()
+            let! existing =
+                task {
+                    try
+                        let! stream = js.GetStreamAsync(streamName, cancellationToken = ct)
+                        return Some stream
+                    with :? NatsJSApiException as ex when isStreamNotFound ex ->
+                        return None
+                }
+
+            match existing with
+            | Some stream -> do! mergeSubjectIfNeeded js stream subject ct
+            | None ->
+                try
+                    let streamConfig = StreamConfig(streamName, [| subject |])
+                    let! _created = js.CreateStreamAsync(streamConfig, ct)
+                    return ()
+                with :? NatsJSApiException as ex when not (isNull ex.Error) && ex.Error.ErrCode = 10058 ->
+                    let! stream = js.GetStreamAsync(streamName, cancellationToken = ct)
+                    do! mergeSubjectIfNeeded js stream subject ct
+        }
+
+    let private acknowledgeMessage (msg: NatsJSMsg<string>) (decision: NatsAckDecision) : Task =
+        task {
+            use ackTimeout = new CancellationTokenSource(TimeSpan.FromSeconds 5.0)
+            let ackCt = ackTimeout.Token
+
+            match decision with
+            | Ack -> do! msg.AckAsync(cancellationToken = ackCt)
+            | Nak -> do! msg.NakAsync(cancellationToken = ackCt)
+            | Term -> do! msg.AckTerminateAsync(cancellationToken = ackCt)
         }
 
     let private ensureDurableConsumer
@@ -144,11 +215,7 @@ module NatsConnection =
                                 return Nak
                         }
 
-                    match decision with
-                    | Ack -> do! msg.AckAsync(cancellationToken = ct)
-                    | Nak -> do! msg.NakAsync(cancellationToken = ct)
-                    | Term -> do! msg.AckTerminateAsync(cancellationToken = ct)
-
+                    do! acknowledgeMessage msg decision
                     return true
                 else
                     return false
@@ -203,8 +270,5 @@ module NatsConnection =
                                     return Nak
                             }
 
-                        match decision with
-                        | Ack -> do! msg.AckAsync(cancellationToken = ct)
-                        | Nak -> do! msg.NakAsync(cancellationToken = ct)
-                        | Term -> do! msg.AckTerminateAsync(cancellationToken = ct)
+                        do! acknowledgeMessage msg decision
         }

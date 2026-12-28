@@ -136,6 +136,20 @@ type private LoopbackEcosystemServer() =
                 }
             )
 
+type private ChunkedJsonContent(jsonBody: string) =
+    inherit HttpContent()
+
+    let bytes = Encoding.UTF8.GetBytes(jsonBody)
+
+    do base.Headers.ContentType <- Headers.MediaTypeHeaderValue("application/json")
+
+    override _.SerializeToStreamAsync(stream: Stream, _context: TransportContext) =
+        stream.WriteAsync(bytes, 0, bytes.Length)
+
+    override _.TryComputeLength(length: byref<int64>) =
+        length <- -1L
+        false
+
 type private EcosystemApiFactory(fixture: PostgresFixture, extraConfig: (string * string) list) =
     inherit WebApplicationFactory<Slapen.Api.AppMarker>()
 
@@ -236,6 +250,20 @@ type JobsAndEcosystemApiTests(fixture: PostgresFixture) =
             Assert.Equal(HttpStatusCode.OK, pdfResponse.StatusCode)
             let! pdfBytes = pdfResponse.Content.ReadAsByteArrayAsync()
             Assert.Equal<byte array>([| byte '%'; byte 'P'; byte 'D'; byte 'F' |], pdfBytes[0..3])
+
+            // Verify chunked JSON request without Content-Length parses period window cleanly
+            let chunkedPayload =
+                JsonSerializer.Serialize(
+                    {| periodStart = DateOnly(2025, 1, 1)
+                       periodEnd = DateOnly(2025, 1, 31) |}
+                )
+
+            use chunkedRequest = new HttpRequestMessage(HttpMethod.Post, "/api/settlements")
+            chunkedRequest.Content <- new ChunkedJsonContent(chunkedPayload)
+            use! chunkedResponse = client.SendAsync(chunkedRequest)
+            Assert.Equal(HttpStatusCode.OK, chunkedResponse.StatusCode)
+            use! chunkedJson = readJson chunkedResponse
+            Assert.Equal("nothing_to_build", chunkedJson.RootElement.GetProperty("status").GetString())
         }
 
     [<Fact>]

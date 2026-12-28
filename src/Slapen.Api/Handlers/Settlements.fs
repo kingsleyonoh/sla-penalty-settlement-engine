@@ -77,11 +77,22 @@ module Settlements =
 
                 let! request =
                     task {
-                        if ctx.Request.ContentLength.GetValueOrDefault(0L) > 0L then
+                        let hasExplicitEmptyLength =
+                            ctx.Request.ContentLength.HasValue && ctx.Request.ContentLength.Value = 0L
+
+                        if hasExplicitEmptyLength then
+                            return None
+                        elif ctx.Request.ContentLength.HasValue && ctx.Request.ContentLength.Value > 0L then
                             let! parsed = ctx.BindJsonAsync<BuildSettlementsRequest>()
                             return Some parsed
                         else
-                            return None
+                            let! rawBody = ctx.ReadBodyFromRequestAsync()
+
+                            if String.IsNullOrWhiteSpace rawBody then
+                                return None
+                            else
+                                let serializer = ctx.GetJsonSerializer()
+                                return Some(serializer.Deserialize<BuildSettlementsRequest>(rawBody))
                     }
 
                 let defaultStart = DateOnly(now.Year, now.Month, 1)

@@ -113,3 +113,33 @@ module SettlementPostingRepository =
             let! rows = command.ExecuteNonQueryAsync()
             return rows = 1
         }
+
+    let markDeadLetterFailed
+        (dataSource: NpgsqlDataSource)
+        (scope: TenantScope)
+        (settlementId: Guid)
+        (error: string)
+        =
+        task {
+            use! connection = dataSource.OpenConnectionAsync().AsTask()
+
+            use command =
+                new NpgsqlCommand(
+                    """
+                    update settlements
+                    set status = 'failed',
+                        last_error = @last_error,
+                        retry_count = retry_count + 1
+                    where tenant_id = @tenant_id
+                      and id = @id
+                      and status = 'posting'
+                    """,
+                    connection
+                )
+
+            Sql.addParameter command "tenant_id" (TenantScope.value scope)
+            Sql.addParameter command "id" settlementId
+            Sql.addParameter command "last_error" error
+            let! rows = command.ExecuteNonQueryAsync()
+            return rows = 1
+        }
