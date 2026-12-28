@@ -3,8 +3,20 @@ namespace Slapen.Application.Tests
 open System
 open System.Threading.Tasks
 open FsUnit.Xunit
+open Microsoft.Extensions.Configuration
+open Microsoft.Extensions.Primitives
 open Slapen.Jobs
 open Xunit
+
+type private EmptyConfiguration() =
+    interface IConfiguration with
+        member _.Item
+            with get _ = null
+            and set _ _ = ()
+
+        member _.GetChildren() = Seq.empty
+        member _.GetReloadToken() = CancellationChangeToken(System.Threading.CancellationToken.None)
+        member _.GetSection _ = failwith "not used"
 
 type HangfireJobTests() =
     [<Fact>]
@@ -34,3 +46,8 @@ type HangfireJobTests() =
             stale |> should equal 3
             reaped |> should equal 2
         }
+
+    [<Fact>]
+    member _.``jobs runtime options default outbox lease above ecosystem HTTP timeout``() =
+        let options = JobsRuntimeOptions.fromConfiguration (EmptyConfiguration())
+        options.OutboxLeaseSeconds |> should equal 90

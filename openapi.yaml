@@ -1,23 +1,78 @@
 openapi: 3.1.0
 info:
   title: SLA Penalty Settlement Engine API
-  version: 0.1.0
+  version: 0.2.0
 paths:
   /api/health:
     get:
-      summary: App health check
+      summary: App liveness check
       responses:
         "200":
           description: Healthy
+  /api/health/db:
+    get:
+      summary: PostgreSQL connectivity check
+      responses:
+        "200":
+          description: Database reachable
+  /api/health/ready:
+    get:
+      summary: Dependency, background worker, and ecosystem readiness check
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Dependency unavailable
   /api/tenants/me:
     get:
-      summary: Resolve current tenant from API key
+      summary: Resolve current tenant from X-API-Key
       responses:
         "200":
           description: Tenant profile
+  /api/counterparties:
+    get:
+      summary: List counterparties for the authenticated tenant
+      responses:
+        "200":
+          description: Counterparty list
+    post:
+      summary: Create a counterparty
+      responses:
+        "201":
+          description: Counterparty created
+  /api/contracts:
+    get:
+      summary: List contracts for the authenticated tenant
+      responses:
+        "200":
+          description: Contract list
+    post:
+      summary: Create a manual contract
+      responses:
+        "201":
+          description: Contract created
+  /api/contracts/{id}:
+    get:
+      summary: Get tenant-scoped contract detail
+      responses:
+        "200":
+          description: Contract detail
+        "404":
+          description: Not found
+  /api/contracts/{id}/clauses:
+    get:
+      summary: List SLA clauses for a contract
+      responses:
+        "200":
+          description: SLA clause list
+    post:
+      summary: Create an SLA clause on a contract
+      responses:
+        "201":
+          description: SLA clause created
   /api/breaches:
     get:
-      summary: List breach events
+      summary: List breach events for the authenticated tenant
       responses:
         "200":
           description: Breach list
@@ -26,20 +81,84 @@ paths:
       responses:
         "201":
           description: Breach created
+  /api/breaches/manual:
+    post:
+      summary: Create a manual breach event
+      responses:
+        "201":
+          description: Breach created
   /api/breaches/from-hub:
     post:
-      summary: Ingest HMAC-verified breach payload from Hub
+      summary: Ingest HMAC-verified breach payload from Notification Hub
       responses:
-        "202":
-          description: Accepted
+        "201":
+          description: Breach ingested
+        "401":
+          description: Invalid X-Hub-Signature
+  /api/breaches/{id}/accrue:
+    post:
+      summary: Calculate and accrue paired ledger entries for a breach
+      responses:
+        "200":
+          description: Accrual outcome
+  /api/breaches/{id}/reverse:
+    post:
+      summary: Write compensating reversal ledger entries for a breach
+      responses:
+        "200":
+          description: Breach withdrawn with compensating rows
+  /api/breaches/{id}/dispute:
+    post:
+      summary: Open a counterparty dispute on a breach
+      responses:
+        "200":
+          description: Dispute opened
+  /api/ledger/breaches/{id}:
+    get:
+      summary: List append-only bilateral ledger rows for a breach
+      responses:
+        "200":
+          description: Ledger entries
   /api/settlements:
     get:
-      summary: List settlements
+      summary: List settlements for the authenticated tenant
       responses:
         "200":
           description: Settlement list
     post:
-      summary: Build settlement from uncommitted accruals
+      summary: Build settlements from uncommitted accruals
       responses:
         "201":
-          description: Settlement built
+          description: Settlements built
+  /api/settlements/{id}:
+    get:
+      summary: Get settlement detail
+      responses:
+        "200":
+          description: Settlement detail
+  /api/settlements/{id}/approve:
+    post:
+      summary: Approve a settlement for posting
+      responses:
+        "200":
+          description: Settlement approved
+  /api/settlements/{id}/post:
+    post:
+      summary: Post a ready settlement locally or enqueue Invoice Recon outbox work
+      responses:
+        "200":
+          description: Posted locally as PDF
+        "202":
+          description: Enqueued to durable outbox for Invoice Recon
+  /api/settlements/{id}/pdf:
+    get:
+      summary: Download QuestPDF credit note rendered from frozen snapshot JSON
+      responses:
+        "200":
+          description: PDF document
+  /api/audit:
+    get:
+      summary: List tenant-scoped audit log entries
+      responses:
+        "200":
+          description: Audit entries

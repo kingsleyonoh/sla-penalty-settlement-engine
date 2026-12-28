@@ -236,3 +236,57 @@ module BreachEventsRepository =
             let! rows = command.ExecuteNonQueryAsync()
             return rows = 1
         }
+
+    let listPendingIds (dataSource: NpgsqlDataSource) (scope: TenantScope) (limit: int) : Task<Guid list> =
+        task {
+            use! connection = dataSource.OpenConnectionAsync().AsTask()
+
+            use command =
+                new NpgsqlCommand(
+                    """
+                    select id
+                    from breach_events
+                    where tenant_id = @tenant_id
+                      and status = 'pending'
+                    order by observed_at asc
+                    limit @limit
+                    """,
+                    connection
+                )
+
+            Sql.addParameter command "tenant_id" (TenantScope.value scope)
+            Sql.addParameter command "limit" limit
+            use! reader = command.ExecuteReaderAsync()
+            let ids = ResizeArray<Guid>()
+
+            while reader.Read() do
+                ids.Add(reader.GetGuid(0))
+
+            return List.ofSeq ids
+        }
+
+    let countStalePending
+        (dataSource: NpgsqlDataSource)
+        (scope: TenantScope)
+        (olderThan: DateTimeOffset)
+        : Task<int64> =
+        task {
+            use! connection = dataSource.OpenConnectionAsync().AsTask()
+
+            use command =
+                new NpgsqlCommand(
+                    """
+                    select count(*)::bigint
+                    from breach_events
+                    where tenant_id = @tenant_id
+                      and status = 'pending'
+                      and created_at <= @older_than
+                    """,
+                    connection
+                )
+
+            Sql.addParameter command "tenant_id" (TenantScope.value scope)
+            Sql.addParameter command "older_than" olderThan
+            let! value = command.ExecuteScalarAsync()
+            return value :?> int64
+        }

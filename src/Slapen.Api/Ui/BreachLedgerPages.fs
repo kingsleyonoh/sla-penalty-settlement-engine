@@ -4,10 +4,12 @@ open System
 open System.IO
 open Giraffe
 open Npgsql
+open Slapen.Api
 open Slapen.Api.Middleware
 open Slapen.Application
 open Slapen.Data
 open Slapen.Domain
+open Slapen.Ecosystem
 
 [<RequireQualifiedAccess>]
 module UiBreachLedger =
@@ -147,8 +149,16 @@ module UiBreachLedger =
         fun next ctx ->
             task {
                 let dataSource = ctx.GetService<NpgsqlDataSource>()
+                let settings = ctx.GetService<EcosystemSettings>()
                 let scope = TenantAuth.requireScope ctx
-                let! _ = AccrualWorker.processBreach dataSource scope breachId DateTimeOffset.UtcNow
+                let now = DateTimeOffset.UtcNow
+                let! outcome = AccrualWorker.processBreach dataSource scope breachId now
+
+                match outcome with
+                | AccrualWorker.Outcome.Accrued ids ->
+                    do! EcosystemSideEffects.onBreachAccrued dataSource scope settings breachId ids now
+                | _ -> ()
+
                 return! UiHttp.redirect $"/breaches/{breachId}" next ctx
             }
 
@@ -156,6 +166,7 @@ module UiBreachLedger =
         fun next ctx ->
             task {
                 let dataSource = ctx.GetService<NpgsqlDataSource>()
+                let settings = ctx.GetService<EcosystemSettings>()
                 let scope = TenantAuth.requireScope ctx
                 let! form = ctx.Request.ReadFormAsync()
                 let reason = UiHttp.formValue form "reason"
@@ -166,7 +177,14 @@ module UiBreachLedger =
                     else
                         reason
 
-                let! _ = DisputeResolver.openDispute dataSource scope breachId reasonText None DateTimeOffset.UtcNow
+                let now = DateTimeOffset.UtcNow
+                let! outcome = DisputeResolver.openDispute dataSource scope breachId reasonText None now
+
+                match outcome with
+                | DisputeResolver.Outcome.DisputeOpened ->
+                    do! EcosystemSideEffects.onDisputeOpened dataSource scope settings breachId reasonText now
+                | _ -> ()
+
                 return! UiHttp.redirect $"/breaches/{breachId}" next ctx
             }
 

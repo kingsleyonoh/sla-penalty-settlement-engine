@@ -4,10 +4,12 @@ open System
 open Giraffe
 open Microsoft.AspNetCore.Http
 open Npgsql
+open Slapen.Api
 open Slapen.Api.Middleware
 open Slapen.Application
 open Slapen.Data
 open Slapen.Domain
+open Slapen.Ecosystem
 open Slapen.Templates
 
 [<RequireQualifiedAccess>]
@@ -90,16 +92,23 @@ module UiSettlements =
         fun next ctx ->
             task {
                 let dataSource = ctx.GetService<NpgsqlDataSource>()
+                let settings = ctx.GetService<EcosystemSettings>()
                 let scope = TenantAuth.requireScope ctx
+                let now = DateTimeOffset.UtcNow
 
-                let! _ =
+                let! outcome =
                     SettlementPoster.postReadySettlement
                         dataSource
                         scope
-                        { InvoiceReconEnabled = false
+                        { InvoiceReconEnabled = EcosystemSettings.isHttpEnabled settings.InvoiceRecon
                           LocalPdfDirectory = None }
                         settlementId
-                        DateTimeOffset.UtcNow
+                        now
+
+                match outcome with
+                | SettlementPoster.PostedLocalPdf path ->
+                    do! EcosystemSideEffects.onSettlementPostedLocal dataSource scope settings settlementId path now
+                | _ -> ()
 
                 return! UiHttp.redirect $"/settlements/{settlementId}" next ctx
             }

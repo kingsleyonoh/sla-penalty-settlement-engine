@@ -212,3 +212,36 @@ module IngestionRepository =
             else
                 return None
         }
+
+    let lastSucceededRunAt
+        (dataSource: NpgsqlDataSource)
+        (scope: TenantScope)
+        (source: string)
+        : Task<DateTimeOffset option> =
+        task {
+            use! connection = dataSource.OpenConnectionAsync().AsTask()
+
+            use command =
+                new NpgsqlCommand(
+                    """
+                    select max(finished_at)
+                    from ingestion_runs
+                    where tenant_id = @tenant_id
+                      and source = @source
+                      and status in ('succeeded', 'partial')
+                    """,
+                    connection
+                )
+
+            Sql.addParameter command "tenant_id" (TenantScope.value scope)
+            Sql.addParameter command "source" source
+            let! value = command.ExecuteScalarAsync()
+
+            if isNull value || value = box DBNull.Value then
+                return None
+            else
+                match value with
+                | :? DateTimeOffset as dto -> return Some dto
+                | :? DateTime as dt -> return Some(DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)))
+                | _ -> return None
+        }

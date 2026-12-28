@@ -30,11 +30,14 @@ type CsvSettlementFlowTests(fixture: UiServerFixture) =
             let csvPath = Path.Combine(Path.GetTempPath(), $"{sourceRef}.csv")
             let pdfPath = Path.Combine(Path.GetTempPath(), $"{sourceRef}.pdf")
 
+            let observed = DateTimeOffset.UtcNow.AddMinutes(-10.0).ToString("O")
+            let reported = DateTimeOffset.UtcNow.AddMinutes(-5.0).ToString("O")
+
             let csv =
                 String.concat
                     Environment.NewLine
                     [ "source_ref,contract_id,sla_clause_id,metric_value,units_missed,observed_at,reported_at"
-                      $"{sourceRef},12000000-0000-0000-0000-000000000001,13000000-0000-0000-0000-000000000001,89.1,,2026-05-05T11:00:00Z,2026-05-05T11:01:00Z" ]
+                      $"{sourceRef},12000000-0000-0000-0000-000000000001,13000000-0000-0000-0000-000000000001,89.1,,{observed},{reported}" ]
 
             File.WriteAllText(csvPath, csv)
 

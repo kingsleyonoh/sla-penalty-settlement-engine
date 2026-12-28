@@ -56,7 +56,11 @@ module Routes =
                                   route "/contracts" >=> Contracts.list
                                   routef "/contracts/%O" Contracts.detail
                                   routef "/contracts/%O/clauses" SlaClauses.list
+                                  route "/breaches" >=> Breaches.list
                                   routef "/ledger/breaches/%O" Ledger.listByBreach
+                                  route "/settlements" >=> Settlements.list
+                                  routef "/settlements/%O" Settlements.detail
+                                  routef "/settlements/%O/pdf" Settlements.pdf
                                   route "/counterparties" >=> Counterparties.list
                                   route "/audit" >=> Audit.list ]
                         POST
@@ -64,8 +68,13 @@ module Routes =
                                 [ route "/contracts" >=> Contracts.create
                                   routef "/contracts/%O/clauses" SlaClauses.create
                                   route "/breaches/from-hub" >=> HubIngress.ingest
+                                  route "/breaches" >=> Breaches.createManual
                                   route "/breaches/manual" >=> Breaches.createManual
                                   routef "/breaches/%O/accrue" Breaches.accrue
                                   routef "/breaches/%O/reverse" Breaches.reverse
+                                  routef "/breaches/%O/dispute" Breaches.dispute
+                                  route "/settlements" >=> Settlements.build
+                                  routef "/settlements/%O/approve" Settlements.approve
+                                  routef "/settlements/%O/post" Settlements.post
                                   route "/counterparties" >=> Counterparties.create ] ])
               RequestErrors.NOT_FOUND "Not Found" ]

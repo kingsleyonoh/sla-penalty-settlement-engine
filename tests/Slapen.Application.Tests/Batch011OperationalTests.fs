@@ -11,6 +11,7 @@ open Npgsql
 open Slapen.Application
 open Slapen.Data
 open Slapen.Domain
+open Slapen.Ecosystem
 open Slapen.Jobs
 open Xunit
 
@@ -258,20 +259,75 @@ type Batch011OperationalTests(fixture: PostgresFixture) =
 
             let hubEvents = ResizeArray<string>()
 
-            let! result =
+            let hubHandler =
+                { new HttpMessageHandler() with
+                    override _.SendAsync(message, _cancellationToken) =
+                        task {
+                            let! body = message.Content.ReadAsStringAsync()
+                            hubEvents.Add body
+
+                            return
+                                new HttpResponseMessage(
+                                    HttpStatusCode.Accepted,
+                                    Content = new StringContent("""{"status":"queued"}""", Encoding.UTF8, "application/json")
+                                )
+                        } }
+
+            use hubHttp = new HttpClient(hubHandler, BaseAddress = Uri "https://hub.fake")
+
+            let disabledHttp = new HttpClient(new FakeInvoiceHandler())
+
+            let disabledConfig =
+                { BaseUrl = None
+                  ApiKey = None
+                  Enabled = false }
+
+            let invoiceClient =
+                InvoiceReconClient.create
+                    invoiceHttp
+                    { BaseUrl = Some "https://invoice-recon.fake"
+                      ApiKey = Some "test_invoice_key"
+                      Enabled = true }
+
+            let hubClient =
+                HubClient.create
+                    hubHttp
+                    { BaseUrl = Some "https://hub.fake"
+                      ApiKey = Some "test_hub_key"
+                      Enabled = true }
+
+            let dispatcher =
+                EcosystemOutboxDispatcher.createWithClients
+                    fixture.DataSource
+                    invoiceClient
+                    hubClient
+                    (VpiClient.create disabledHttp disabledConfig)
+                    (WorkflowClient.create disabledHttp disabledConfig)
+                    (fun () -> DateTimeOffset.Parse "2026-06-01T09:02:00Z")
+
+            let! firstPass =
                 OutboxProcessor.processDue
                     fixture.DataSource
                     { BatchSize = 10
                       MaxAttempts = 3
                       LeaseSeconds = 30
                       RetryDelaySeconds = 1 }
-                    (EcosystemOutboxDispatcher.fakeStagingHandler invoiceHttp (fun eventType ->
-                        hubEvents.Add eventType
-                        Task.FromResult(Ok())))
+                    dispatcher
                     (DateTimeOffset.Parse "2026-06-01T09:02:00Z")
 
-            result.Done |> should equal 1
-            hubEvents |> Seq.contains "settlement.posted" |> should equal true
+            let! secondPass =
+                OutboxProcessor.processDue
+                    fixture.DataSource
+                    { BatchSize = 10
+                      MaxAttempts = 3
+                      LeaseSeconds = 30
+                      RetryDelaySeconds = 1 }
+                    dispatcher
+                    (DateTimeOffset.Parse "2026-06-01T09:02:00Z")
+
+            firstPass.Done |> should equal 1
+            secondPass.Done |> should equal 1
+            hubEvents |> Seq.exists (fun body -> body.Contains("settlement.posted")) |> should equal true
 
             let! doneCount =
                 scalarInt64

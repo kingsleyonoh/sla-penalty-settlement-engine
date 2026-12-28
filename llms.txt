@@ -1,24 +1,27 @@
 # SLA & Penalty Settlement Engine
 
-SLA & Penalty Settlement Engine turns supplier SLA breaches into auditable, collectible credit notes. It can run standalone with manual rule entry, CSV import, and generated credit-note PDFs, or integrate with the surrounding portfolio for automated breach ingestion and settlement posting.
+SLA & Penalty Settlement Engine turns supplier SLA breaches into auditable, collectible credit notes. It runs standalone with manual rule entry, fixed-schema CSV import, and generated QuestPDF credit notes, or integrates via feature-flagged clients with the surrounding portfolio for automated breach ingestion and settlement posting.
 
 ## Architecture
-- F# 8 on ASP.NET Core 8 with Giraffe handlers.
-- PostgreSQL 16 stores tenant-scoped rules, events, append-only penalty ledger, settlements, outbox, ingestion runs, and audit log.
-- Redis handles rate limiting and idempotency cache; Hangfire uses PostgreSQL backing for durable jobs.
-- Razor Pages + HTMX + Tailwind provide the ops console.
-- QuestPDF renders settlement credit notes.
+- F# 8 on ASP.NET Core 8 with Giraffe HTTP handlers and server-rendered HTML operator console (`/ui.css`).
+- PostgreSQL 16 (Npgsql) stores tenant-scoped contracts, SLA clauses, breach events, insert-only bilateral penalty ledger, settlements, durable outbox, ingestion runs, and audit log.
+- Redis 7 (`StackExchange.Redis`) supports readiness/cache boundaries.
+- Hosted ASP.NET Core `BackgroundService` workers (`Slapen.Jobs`) run durable PostgreSQL outbox polling with exponential backoff and dead-letter reconciliation, maintenance sweeps, optional Contract Lifecycle REST backfill, and optional NATS JetStream (`NATS.Net`) durable consumer.
+- QuestPDF renders settlement credit notes from frozen snapshot JSON.
 
 ## API Surface
-- `GET /api/health`, `/api/health/db`, `/api/health/redis`, `/api/health/ready`
-- `POST /api/tenants/register`, `GET /api/tenants/me`
-- `/api/contracts`, `/api/sla-clauses`, `/api/breaches`, `/api/ledger`, `/api/settlements`, `/api/counterparties`, `/api/audit`
-- `POST /api/breaches/from-hub` for HMAC-verified Hub ingress
+- `GET /api/health`, `/api/health/db`, `/api/health/ready`
+- `GET /api/tenants/me`
+- `GET/POST /api/counterparties`, `GET/POST /api/contracts`, `GET /api/contracts/{id}`, `GET/POST /api/contracts/{id}/clauses`
+- `GET/POST /api/breaches`, `POST /api/breaches/manual`, `POST /api/breaches/from-hub`, `POST /api/breaches/{id}/accrue`, `POST /api/breaches/{id}/reverse`, `POST /api/breaches/{id}/dispute`
+- `GET /api/ledger/breaches/{id}`
+- `GET/POST /api/settlements`, `GET /api/settlements/{id}`, `POST /api/settlements/{id}/approve`, `POST /api/settlements/{id}/post`, `GET /api/settlements/{id}/pdf`
+- `GET /api/audit`
 
-## Integrations
-- Contract Lifecycle Engine via NATS JetStream and REST backfill
-- Invoice Reconciliation Engine for credit-note/debit-memo posting
-- Notification Hub for settlement/dispute notifications
+## Integrations (all disabled by default)
+- Contract Lifecycle Engine via NATS JetStream (`NATS.Net`) and REST backfill
+- Invoice Reconciliation Engine for credit-note/debit-memo posting (falls back to local PDF when disabled)
+- Notification Hub for settlement/accrual/dispute notifications and HMAC-verified breach ingress
 - Workflow Engine for dispute escalation playbooks
 - VPI for supplier penalty signals
 
@@ -26,4 +29,3 @@ SLA & Penalty Settlement Engine turns supplier SLA breaches into auditable, coll
 - Install: `dotnet restore Slapen.sln`
 - Develop: `dotnet watch --project src/Slapen.Api`
 - Test: `dotnet test`
-- Format: `dotnet fantomas .`

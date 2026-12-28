@@ -7,8 +7,26 @@ open System.Text
 open System.Text.Json
 open System.Threading.Tasks
 open FsUnit.Xunit
+open Microsoft.Extensions.Configuration
+open Microsoft.Extensions.Primitives
 open Slapen.Ecosystem
 open Xunit
+
+type private DictionaryConfig(values: Map<string, string>) =
+    interface IConfiguration with
+        member _.Item
+            with get key = values |> Map.tryFind key |> Option.defaultValue null
+            and set _ _ = ()
+
+        member _.GetChildren() = Seq.empty
+        member _.GetReloadToken() = CancellationChangeToken(System.Threading.CancellationToken.None)
+        member _.GetSection _ = failwith "not used"
+
+type private FailingTransportHandler() =
+    inherit HttpMessageHandler()
+
+    override _.SendAsync(_, _) =
+        Task.FromException<HttpResponseMessage>(HttpRequestException("connection refused"))
 
 type private CapturingHandler(statusCode: HttpStatusCode, responseBody: string) =
     inherit HttpMessageHandler()
@@ -179,4 +197,66 @@ type EcosystemClientTests() =
             Assert.True(Result.isOk workflowResult)
             Assert.True(Result.isOk vpiResult)
             handler.Request |> should equal None
+        }
+
+    [<Fact>]
+    member _.``ecosystem settings default all integrations to disabled unless flag url and key are set``() =
+        let empty = EcosystemSettings.fromConfiguration (DictionaryConfig Map.empty)
+        empty.NotificationHub.Enabled |> should equal false
+        empty.WorkflowEngine.Enabled |> should equal false
+        empty.InvoiceRecon.Enabled |> should equal false
+        empty.Vpi.Enabled |> should equal false
+        empty.ContractLifecycle.Enabled |> should equal false
+        empty.Nats.Enabled |> should equal false
+
+        let missingKey =
+            EcosystemSettings.fromConfiguration (
+                DictionaryConfig(
+                    Map.ofList
+                        [ "INVOICE_RECON_ENABLED", "true"
+                          "INVOICE_RECON_URL", "https://invoice.example.test"
+                          "NATS_ENABLED", "true"
+                          "NATS_URL", "" ]
+                )
+            )
+
+        missingKey.InvoiceRecon.Enabled |> should equal false
+        missingKey.Nats.Enabled |> should equal false
+
+        let configured =
+            EcosystemSettings.fromConfiguration (
+                DictionaryConfig(
+                    Map.ofList
+                        [ "INVOICE_RECON_ENABLED", "true"
+                          "INVOICE_RECON_URL", "https://invoice.example.test"
+                          "INVOICE_RECON_API_KEY", "secret_key"
+                          "NATS_ENABLED", "true"
+                          "NATS_URL", "nats://127.0.0.1:4222" ]
+                )
+            )
+
+        configured.InvoiceRecon.Enabled |> should equal true
+        configured.Nats.Enabled |> should equal true
+
+    [<Fact>]
+    member _.``http transport failures return Error instead of throwing unhandled exceptions``() : Task =
+        task {
+            use http =
+                new HttpClient(new FailingTransportHandler(), BaseAddress = Uri "https://unreachable.test")
+
+            let hub =
+                HubClient.create
+                    http
+                    { BaseUrl = Some "https://unreachable.test"
+                      ApiKey = Some "fake_key"
+                      Enabled = true }
+
+            let! result =
+                HubClient.emit
+                    hub
+                    { EventType = "penalty.accrued"
+                      EventId = "evt-transport-fail"
+                      PayloadJson = "{}" }
+
+            Assert.True(Result.isError result)
         }

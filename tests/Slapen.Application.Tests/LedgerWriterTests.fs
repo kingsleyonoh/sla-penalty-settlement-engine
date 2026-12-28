@@ -85,7 +85,8 @@ type LedgerWriterTests(fixture: PostgresFixture) =
                 candidate (Guid.Parse "91000000-0000-0000-0000-000000000002") LedgerDirection.Mirror amount
 
             let! result = LedgerWriter.writePair fixture.DataSource scope credit mirror
-            let! rows = PenaltyLedgerRepository.listByBreach fixture.DataSource scope acmeBreachId
+            let! allRows = PenaltyLedgerRepository.listByBreach fixture.DataSource scope acmeBreachId
+            let rows = allRows |> List.filter (fun row -> row.Id = credit.Id || row.Id = mirror.Id)
             let globexScope = TenantScope.create globexTenantId
             let! hiddenRows = PenaltyLedgerRepository.listByBreach fixture.DataSource globexScope acmeBreachId
 

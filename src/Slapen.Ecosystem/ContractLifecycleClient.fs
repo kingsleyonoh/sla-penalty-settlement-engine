@@ -26,6 +26,9 @@ module ContractLifecycleClient =
     let isEnabled client =
         EcosystemHttpClient.isEnabled client.Http
 
+    let probe (client: ContractLifecycleClient) : Task<Result<unit, string>> =
+        EcosystemHttpClient.probe client.Http "/api/health"
+
     let private stringProperty (element: JsonElement) (name: string) = element.GetProperty(name).GetString()
 
     let private optionalDecimalProperty (element: JsonElement) (name: string) =

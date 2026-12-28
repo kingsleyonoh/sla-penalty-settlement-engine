@@ -1,6 +1,6 @@
 {
   "name": "sla-penalty-settlement-engine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "tools": [
     {
       "name": "list_breaches",
@@ -12,13 +12,31 @@
       "name": "create_breach",
       "description": "Create a manual breach event.",
       "method": "POST",
-      "path": "/api/breaches"
+      "path": "/api/breaches/manual"
+    },
+    {
+      "name": "accrue_breach",
+      "description": "Accrue paired bilateral ledger entries for a pending breach.",
+      "method": "POST",
+      "path": "/api/breaches/{id}/accrue"
+    },
+    {
+      "name": "list_settlements",
+      "description": "List tenant-scoped settlements.",
+      "method": "GET",
+      "path": "/api/settlements"
     },
     {
       "name": "build_settlement",
-      "description": "Build a settlement from uncommitted accrual ledger entries.",
+      "description": "Build settlements from uncommitted accrual ledger entries.",
       "method": "POST",
       "path": "/api/settlements"
+    },
+    {
+      "name": "post_settlement",
+      "description": "Post a ready settlement locally or enqueue Invoice Recon delivery via the outbox.",
+      "method": "POST",
+      "path": "/api/settlements/{id}/post"
     }
   ]
 }
