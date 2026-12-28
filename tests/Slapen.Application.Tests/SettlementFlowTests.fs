@@ -85,18 +85,18 @@ type SettlementFlowTests(fixture: PostgresFixture) =
         task {
             let firstBreach = Guid.Parse "64000000-0000-0000-0000-000000000001"
             let secondBreach = Guid.Parse "64000000-0000-0000-0000-000000000002"
-            let asOf = DateTimeOffset.Parse "2026-05-31T23:00:00Z"
+            let asOf = DateTimeOffset.Parse "2026-04-30T23:00:00Z"
 
             do! resetAcmeIdentity ()
-            do! seedAccrual firstBreach "settlement-builder-001" (DateTimeOffset.Parse "2026-05-03T09:00:00Z")
-            do! seedAccrual secondBreach "settlement-builder-002" (DateTimeOffset.Parse "2026-05-04T09:00:00Z")
+            do! seedAccrual firstBreach "settlement-builder-001" (DateTimeOffset.Parse "2026-04-03T09:00:00Z")
+            do! seedAccrual secondBreach "settlement-builder-002" (DateTimeOffset.Parse "2026-04-04T09:00:00Z")
 
             let! result =
                 SettlementBuilder.buildPending
                     fixture.DataSource
                     acmeScope
-                    (DateOnly(2026, 5, 1))
-                    (DateOnly(2026, 5, 31))
+                    (DateOnly(2026, 4, 1))
+                    (DateOnly(2026, 4, 30))
                     CreatedBy.System
                     asOf
 
@@ -126,17 +126,17 @@ type SettlementFlowTests(fixture: PostgresFixture) =
     member _.``local PDF posting reuses frozen snapshot after tenant identity changes``() : Task =
         task {
             let breachId = Guid.Parse "64000000-0000-0000-0000-000000000003"
-            let asOf = DateTimeOffset.Parse "2026-05-31T23:00:00Z"
+            let asOf = DateTimeOffset.Parse "2026-03-31T23:00:00Z"
 
             do! resetAcmeIdentity ()
-            do! seedAccrual breachId "settlement-poster-001" (DateTimeOffset.Parse "2026-05-05T09:00:00Z")
+            do! seedAccrual breachId "settlement-poster-001" (DateTimeOffset.Parse "2026-03-05T09:00:00Z")
 
             let! built =
                 SettlementBuilder.buildPending
                     fixture.DataSource
                     acmeScope
-                    (DateOnly(2026, 5, 1))
-                    (DateOnly(2026, 5, 31))
+                    (DateOnly(2026, 3, 1))
+                    (DateOnly(2026, 3, 31))
                     CreatedBy.System
                     asOf
 

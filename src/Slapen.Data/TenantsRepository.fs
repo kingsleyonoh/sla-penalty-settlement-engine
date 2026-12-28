@@ -106,3 +106,19 @@ module TenantsRepository =
             else
                 return None
         }
+
+    let listActiveIds (dataSource: NpgsqlDataSource) : Task<Guid list> =
+        task {
+            use! connection = dataSource.OpenConnectionAsync().AsTask()
+
+            use command =
+                new NpgsqlCommand("select id from tenants where is_active = true order by id", connection)
+
+            use! reader = command.ExecuteReaderAsync()
+            let ids = ResizeArray<Guid>()
+
+            while reader.Read() do
+                ids.Add(reader.GetGuid(0))
+
+            return List.ofSeq ids
+        }

@@ -20,6 +20,15 @@ type OutboxMessage =
       Attempts: int
       IdempotencyKey: string option }
 
+type DeadOutboxMessage =
+    { Id: Guid
+      TenantId: Guid
+      Operation: string
+      PayloadJson: string
+      Attempts: int
+      LastError: string option
+      UpdatedAt: DateTimeOffset }
+
 [<RequireQualifiedAccess>]
 module OutboxRepository =
     let private readMessage (reader: DbDataReader) =
@@ -123,8 +132,8 @@ module OutboxRepository =
                     where id in (
                         select id
                         from outbox
-                        where status in ('pending', 'failed')
-                          and next_run_at <= @now
+                        where (status in ('pending', 'failed') and next_run_at <= @now)
+                           or (status = 'in_flight' and locked_until is not null and locked_until <= @now)
                         order by next_run_at, created_at
                         limit @batch_size
                         for update skip locked
@@ -207,4 +216,38 @@ module OutboxRepository =
             Sql.addParameter command "now" now
             let! value = command.ExecuteScalarAsync()
             return value :?> string
+        }
+
+    let listDead (dataSource: NpgsqlDataSource) (limit: int) : Task<DeadOutboxMessage list> =
+        task {
+            use! connection = dataSource.OpenConnectionAsync().AsTask()
+
+            use command =
+                new NpgsqlCommand(
+                    """
+                    select id, tenant_id, op, payload::text as payload, attempts, last_error, updated_at
+                    from outbox
+                    where status = 'dead'
+                    order by updated_at desc
+                    limit @limit
+                    """,
+                    connection
+                )
+
+            Sql.addParameter command "limit" limit
+            use! reader = command.ExecuteReaderAsync()
+            let rows = ResizeArray<DeadOutboxMessage>()
+
+            while reader.Read() do
+                rows.Add(
+                    { Id = reader.GetGuid(reader.GetOrdinal "id")
+                      TenantId = reader.GetGuid(reader.GetOrdinal "tenant_id")
+                      Operation = reader.GetString(reader.GetOrdinal "op")
+                      PayloadJson = reader.GetString(reader.GetOrdinal "payload")
+                      Attempts = reader.GetInt32(reader.GetOrdinal "attempts")
+                      LastError = Sql.stringOption reader "last_error"
+                      UpdatedAt = reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal "updated_at") }
+                )
+
+            return List.ofSeq rows
         }

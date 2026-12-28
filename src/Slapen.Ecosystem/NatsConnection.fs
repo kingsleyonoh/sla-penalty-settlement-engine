@@ -1,11 +1,11 @@
 namespace Slapen.Ecosystem
 
 open System
-open System.IO
-open System.Net.Sockets
-open System.Text
 open System.Threading
 open System.Threading.Tasks
+open NATS.Client.Core
+open NATS.Client.JetStream
+open NATS.Client.JetStream.Models
 
 type NatsConnectionConfig =
     { Url: string
@@ -13,6 +13,11 @@ type NatsConnectionConfig =
       StreamName: string
       DurableName: string
       Enabled: bool }
+
+type NatsAckDecision =
+    | Ack
+    | Nak
+    | Term
 
 type NatsConnection =
     private { Config: NatsConnectionConfig }
@@ -25,129 +30,181 @@ module NatsConnection =
 
     let create config = { Config = config }
 
-    let private endpoint url =
-        let uri = Uri url
-        uri.Host, uri.Port
+    let isEnabled (connection: NatsConnection) =
+        connection.Config.Enabled
+        && not (String.IsNullOrWhiteSpace connection.Config.Url)
+        && not (String.IsNullOrWhiteSpace connection.Config.StreamName)
 
-    let private write (writer: StreamWriter) (value: string) =
+    let config (connection: NatsConnection) = connection.Config
+
+    let private buildOptions (cfg: NatsConnectionConfig) =
+        let authOpts =
+            match cfg.CredentialsPath with
+            | Some path when not (String.IsNullOrWhiteSpace path) ->
+                NatsAuthOpts(CredsFile = path)
+            | _ -> NatsAuthOpts.Default
+
+        NatsOpts(
+            Url = cfg.Url,
+            AuthOpts = authOpts,
+            ConnectTimeout = TimeSpan.FromSeconds 5.0,
+            RequestTimeout = TimeSpan.FromSeconds 5.0
+        )
+
+    let private openClient (connection: NatsConnection) (ct: CancellationToken) =
         task {
-            do! writer.WriteAsync value
-            do! writer.FlushAsync()
+            let client = new NATS.Client.Core.NatsConnection(buildOptions connection.Config)
+            do! client.ConnectAsync().AsTask().WaitAsync(ct)
+            return client
         }
 
-    let private readLineWithin (reader: StreamReader) (timeout: TimeSpan) =
+    let private ensureStream (js: INatsJSContext) (streamName: string) (subject: string) (ct: CancellationToken) =
         task {
-            use cancellation = new CancellationTokenSource(timeout)
-
-            try
-                return! reader.ReadLineAsync(cancellation.Token).AsTask()
-            with :? OperationCanceledException ->
-                return null
+            let streamConfig = StreamConfig(streamName, [| subject |])
+            let! _stream = js.CreateOrUpdateStreamAsync(streamConfig, ct)
+            return ()
         }
 
-    let private readCharsWithin (reader: StreamReader) (buffer: char array) offset count (timeout: TimeSpan) =
+    let private ensureDurableConsumer
+        (js: INatsJSContext)
+        (streamName: string)
+        (durableName: string)
+        (subject: string)
+        (ct: CancellationToken)
+        =
         task {
-            use cancellation = new CancellationTokenSource(timeout)
+            let consumerConfig =
+                ConsumerConfig(
+                    Name = durableName,
+                    DurableName = durableName,
+                    AckPolicy = ConsumerConfigAckPolicy.Explicit,
+                    FilterSubject = subject,
+                    AckWait = TimeSpan.FromSeconds 30.0
+                )
 
-            try
-                return! reader.ReadAsync(buffer.AsMemory(offset, count), cancellation.Token).AsTask()
-            with :? OperationCanceledException ->
-                return 0
+            return! js.CreateOrUpdateConsumerAsync(streamName, consumerConfig, ct)
         }
 
-    let private connectSocket connection =
+    let connect (connection: NatsConnection) : Task<ConnectionResult> =
         task {
-            let host, port = endpoint connection.Config.Url
-            let client = new TcpClient()
-            do! client.ConnectAsync(host, port)
-            let stream = client.GetStream()
-            let encoding = UTF8Encoding(false)
-            let reader = new StreamReader(stream, encoding)
-            let writer = new StreamWriter(stream, encoding, leaveOpen = true)
-            writer.NewLine <- "\r\n"
-            let! _info = readLineWithin reader (TimeSpan.FromSeconds 5.0)
-            do! write writer "CONNECT {\"verbose\":false,\"pedantic\":false}\r\nPING\r\n"
-            let mutable line = ""
-
-            while line <> "PONG" do
-                let! read = readLineWithin reader (TimeSpan.FromSeconds 5.0)
-
-                if isNull read then
-                    failwith "NATS connection timed out waiting for PONG."
-
-                line <- read
-
-            return client, reader, writer
-        }
-
-    let connect connection : Task<ConnectionResult> =
-        task {
-            if not connection.Config.Enabled then
+            if not (isEnabled connection) then
                 return Disabled
             else
-                let! client, reader, writer = connectSocket connection
-                use _client = client
-                use _reader = reader
-                use _writer = writer
+                use! client = openClient connection CancellationToken.None
+                let! _rtt = client.PingAsync()
+                let js = NatsJSContext(client)
+                let! _account = js.GetAccountInfoAsync()
                 return Connected
         }
 
     let publish (connection: NatsConnection) (subject: string) (payload: string) : Task =
         task {
-            if connection.Config.Enabled then
-                let! client, reader, writer = connectSocket connection
-                use _client = client
-                use _reader = reader
-                use _writer = writer
-                let bytes = Encoding.UTF8.GetByteCount payload
-                do! write writer $"PUB {subject} {bytes}\r\n{payload}\r\n"
+            if isEnabled connection then
+                use! client = openClient connection CancellationToken.None
+                let js = NatsJSContext(client)
+                do! ensureStream js connection.Config.StreamName subject CancellationToken.None
+                let! ack = js.PublishAsync<string>(subject, payload)
+                ack.EnsureSuccess()
             else
                 ()
         }
 
+    let private nextOptsWithMinTimeout (timeout: TimeSpan) =
+        let minExpires = TimeSpan.FromMilliseconds 1100.0
+        let effective = if timeout > minExpires then timeout else minExpires
+        NatsJSNextOpts(Expires = effective)
+
+    let consumeNextWithAck
+        (connection: NatsConnection)
+        (subject: string)
+        (timeout: TimeSpan)
+        (handler: string -> Task<NatsAckDecision>)
+        (ct: CancellationToken)
+        : Task<bool> =
+        task {
+            if not (isEnabled connection) then
+                return false
+            else
+                use! client = openClient connection ct
+                let js = NatsJSContext(client)
+                do! ensureStream js connection.Config.StreamName subject ct
+                let! consumer = ensureDurableConsumer js connection.Config.StreamName connection.Config.DurableName subject ct
+                let nextOpts = nextOptsWithMinTimeout timeout
+                let! maybeMsg = consumer.NextAsync<string>(opts = nextOpts, cancellationToken = ct)
+
+                if maybeMsg.HasValue then
+                    let msg = maybeMsg.Value
+                    let payload = if isNull msg.Data then "" else msg.Data
+
+                    let! decision =
+                        task {
+                            try
+                                return! handler payload
+                            with _ ->
+                                return Nak
+                        }
+
+                    match decision with
+                    | Ack -> do! msg.AckAsync(cancellationToken = ct)
+                    | Nak -> do! msg.NakAsync(cancellationToken = ct)
+                    | Term -> do! msg.AckTerminateAsync(cancellationToken = ct)
+
+                    return true
+                else
+                    return false
+        }
+
     let consumeOnce (connection: NatsConnection) (subject: string) (timeout: TimeSpan) : Task<string option> =
         task {
-            if not connection.Config.Enabled then
-                return None
+            let mutable received: string option = None
+
+            let! _ =
+                consumeNextWithAck
+                    connection
+                    subject
+                    timeout
+                    (fun payload ->
+                        received <- Some payload
+                        Task.FromResult Ack)
+                    CancellationToken.None
+
+            return received
+        }
+
+    let runDurableLoop
+        (connection: NatsConnection)
+        (subject: string)
+        (pollTimeout: TimeSpan)
+        (handler: string -> Task<NatsAckDecision>)
+        (ct: CancellationToken)
+        : Task =
+        task {
+            if not (isEnabled connection) then
+                return ()
             else
-                let! client, reader, writer = connectSocket connection
-                use _client = client
-                use _reader = reader
-                use _writer = writer
-                client.ReceiveTimeout <- int timeout.TotalMilliseconds
-                do! write writer $"SUB {subject} _INBOX.SLAPEN 1\r\n"
-                let deadline = DateTimeOffset.UtcNow.Add timeout
-                let mutable found = None
+                use! client = openClient connection ct
+                let js = NatsJSContext(client)
+                do! ensureStream js connection.Config.StreamName subject ct
+                let! consumer = ensureDurableConsumer js connection.Config.StreamName connection.Config.DurableName subject ct
+                let nextOpts = nextOptsWithMinTimeout pollTimeout
 
-                while Option.isNone found && DateTimeOffset.UtcNow < deadline do
-                    let remaining = deadline - DateTimeOffset.UtcNow
+                while not ct.IsCancellationRequested do
+                    let! maybeMsg = consumer.NextAsync<string>(opts = nextOpts, cancellationToken = ct)
 
-                    let readTimeout =
-                        if remaining > TimeSpan.Zero then
-                            remaining
-                        else
-                            TimeSpan.FromMilliseconds 1.0
+                    if maybeMsg.HasValue then
+                        let msg = maybeMsg.Value
+                        let payload = if isNull msg.Data then "" else msg.Data
 
-                    let! line = readLineWithin reader readTimeout
+                        let! decision =
+                            task {
+                                try
+                                    return! handler payload
+                                with _ ->
+                                    return Nak
+                            }
 
-                    if not (isNull line) && line.StartsWith("MSG ", StringComparison.Ordinal) then
-                        let parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                        let length = Int32.Parse(parts[parts.Length - 1])
-                        let buffer = Array.zeroCreate<char> length
-                        let mutable read = 0
-
-                        while read < length do
-                            let! count = readCharsWithin reader buffer read (length - read) readTimeout
-
-                            if count = 0 then
-                                failwith "NATS message body timed out before the declared payload length was read."
-
-                            read <- read + count
-
-                        let! _ = readLineWithin reader readTimeout
-                        found <- Some(String buffer)
-                    elif isNull line then
-                        found <- None
-
-                return found
+                        match decision with
+                        | Ack -> do! msg.AckAsync(cancellationToken = ct)
+                        | Nak -> do! msg.NakAsync(cancellationToken = ct)
+                        | Term -> do! msg.AckTerminateAsync(cancellationToken = ct)
         }

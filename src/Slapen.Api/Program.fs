@@ -4,6 +4,7 @@ open System
 open Giraffe
 open Microsoft.AspNetCore.Hosting
 open Microsoft.AspNetCore.Builder
+open Microsoft.Extensions.Configuration
 open Microsoft.Extensions.DependencyInjection
 open Microsoft.Extensions.Hosting
 open Npgsql
@@ -12,12 +13,14 @@ open Sentry
 open Serilog
 open Serilog.Formatting.Json
 open Slapen.Api.Middleware
+open Slapen.Ecosystem
+open Slapen.Jobs
 
 type AppMarker = class end
 
 module Program =
-    let private connectionString (builder: WebApplicationBuilder) =
-        let value = builder.Configuration["DATABASE_URL"]
+    let private connectionString (configuration: IConfiguration) =
+        let value = configuration["DATABASE_URL"]
 
         if String.IsNullOrWhiteSpace value then
             failwith "DATABASE_URL is required."
@@ -26,7 +29,6 @@ module Program =
 
     let buildApp (args: string array) =
         let builder = WebApplication.CreateBuilder(args)
-        let databaseUrl = connectionString builder
         Log.Logger <- LoggerConfiguration().Enrich.FromLogContext().WriteTo.Console(JsonFormatter()).CreateLogger()
 
         builder.Host.UseSerilog() |> ignore
@@ -40,7 +42,15 @@ module Program =
         builder.Services.AddGiraffe() |> ignore
         builder.Services.AddSingleton<RateLimitStore>() |> ignore
 
-        builder.Services.AddSingleton<NpgsqlDataSource>(fun _ -> NpgsqlDataSource.Create databaseUrl)
+        builder.Services.AddSingleton<NpgsqlDataSource>(fun sp ->
+            let configuration = sp.GetRequiredService<IConfiguration>()
+            NpgsqlDataSource.Create(connectionString configuration))
+        |> ignore
+
+        EcosystemServiceRegistration.addSlapenEcosystem builder.Services builder.Configuration
+        |> ignore
+
+        SlapenJobsServiceRegistration.addSlapenJobs builder.Services builder.Configuration
         |> ignore
 
         let app = builder.Build()

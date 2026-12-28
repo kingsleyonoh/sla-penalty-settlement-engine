@@ -50,13 +50,17 @@ module EcosystemHttpClient =
                 | Some value -> request.Headers.Add("Idempotency-Key", string value)
                 | None -> ()
 
-                use! response = client.HttpClient.SendAsync request
-                let! responseBody = response.Content.ReadAsStringAsync()
+                try
+                    use! response = client.HttpClient.SendAsync request
+                    let! responseBody = response.Content.ReadAsStringAsync()
 
-                if response.IsSuccessStatusCode then
-                    return Ok responseBody
-                else
-                    return Error $"HTTP {(int response.StatusCode)} from {path}: {responseBody}"
+                    if response.IsSuccessStatusCode then
+                        return Ok responseBody
+                    else
+                        return Error $"HTTP {(int response.StatusCode)} from {path}: {responseBody}"
+                with
+                | :? HttpRequestException as error -> return Error $"HTTP transport error calling {path}: {error.Message}"
+                | :? TaskCanceledException as error -> return Error $"HTTP timeout calling {path}: {error.Message}"
         }
 
     let get (client: EcosystemHttpClient) (path: string) : Task<Result<string, string>> =
@@ -66,11 +70,25 @@ module EcosystemHttpClient =
             else
                 use request = new HttpRequestMessage(HttpMethod.Get, path)
                 request.Headers.Add("X-API-Key", string client.Config.ApiKey.Value)
-                use! response = client.HttpClient.SendAsync request
-                let! responseBody = response.Content.ReadAsStringAsync()
 
-                if response.IsSuccessStatusCode then
-                    return Ok responseBody
-                else
-                    return Error $"HTTP {(int response.StatusCode)} from {path}: {responseBody}"
+                try
+                    use! response = client.HttpClient.SendAsync request
+                    let! responseBody = response.Content.ReadAsStringAsync()
+
+                    if response.IsSuccessStatusCode then
+                        return Ok responseBody
+                    else
+                        return Error $"HTTP {(int response.StatusCode)} from {path}: {responseBody}"
+                with
+                | :? HttpRequestException as error -> return Error $"HTTP transport error calling {path}: {error.Message}"
+                | :? TaskCanceledException as error -> return Error $"HTTP timeout calling {path}: {error.Message}"
+        }
+
+    let probe (client: EcosystemHttpClient) (path: string) : Task<Result<unit, string>> =
+        task {
+            if not (isEnabled client) then
+                return Ok()
+            else
+                let! result = get client path
+                return Result.map ignore result
         }

@@ -8,6 +8,8 @@ open Microsoft.Extensions.Configuration
 open Npgsql
 open Slapen.Api.Middleware
 open Slapen.Data
+open Slapen.Ecosystem
+open Slapen.Jobs
 open StackExchange.Redis
 
 [<RequireQualifiedAccess>]
@@ -49,16 +51,21 @@ module Health =
                     return false
         }
 
-    let private jobs (configuration: IConfiguration) =
-        match Int32.TryParse(configuration["OUTBOX_POLL_INTERVAL_SECONDS"]) with
-        | true, value -> value > 0
-        | false, _ -> true
+    let private jobs (configuration: IConfiguration) (workerHealth: BackgroundWorkerHealth) =
+        let pollValid =
+            match Int32.TryParse(configuration["OUTBOX_POLL_INTERVAL_SECONDS"]) with
+            | true, value -> value > 0
+            | false, _ -> true
+
+        pollValid && workerHealth.IsHealthy
 
     let ready: HttpHandler =
         fun next ctx ->
             task {
                 let dataSource = ctx.GetService<NpgsqlDataSource>()
                 let configuration = ctx.GetService<IConfiguration>()
+                let workerHealth = ctx.GetService<BackgroundWorkerHealth>()
+                let ecosystem = ctx.GetService<EcosystemSettings>()
                 let dbTask = ReadinessRepository.db dataSource
                 let redisTask = redis configuration
                 let outboxTask = ReadinessRepository.outbox dataSource
@@ -72,7 +79,7 @@ module Health =
                 let! redisOk = redisTask
                 let! outboxOk = outboxTask
                 let! adapters = adapterTask
-                let jobsOk = jobs configuration
+                let jobsOk = jobs configuration workerHealth
                 let adaptersOk = adapters |> List.forall _.Healthy
                 let ready = dbOk && redisOk && outboxOk && jobsOk && adaptersOk
                 let status = if ready then "ok" else "unavailable"
@@ -91,7 +98,14 @@ module Health =
                                 redis = redisOk
                                 outbox = outboxOk
                                 jobs = jobsOk
-                                adaptersHealthy = adaptersOk |})
+                                adaptersHealthy = adaptersOk
+                                ecosystem =
+                                 {| notificationHub = EcosystemSettings.isHttpEnabled ecosystem.NotificationHub
+                                    workflowEngine = EcosystemSettings.isHttpEnabled ecosystem.WorkflowEngine
+                                    invoiceRecon = EcosystemSettings.isHttpEnabled ecosystem.InvoiceRecon
+                                    vpi = EcosystemSettings.isHttpEnabled ecosystem.Vpi
+                                    contractLifecycle = EcosystemSettings.isHttpEnabled ecosystem.ContractLifecycle
+                                    nats = EcosystemSettings.isNatsEnabled ecosystem.Nats |} |})
                         next
                         ctx
             }

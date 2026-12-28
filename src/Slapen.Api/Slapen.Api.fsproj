@@ -10,6 +10,7 @@
     <Compile Include="Middleware\TenantAuth.fs" />
     <Compile Include="Middleware\RateLimiting.fs" />
     <Compile Include="Middleware\MetricsAuth.fs" />
+    <Compile Include="EcosystemSideEffects.fs" />
     <Compile Include="Handlers\Response.fs" />
     <Compile Include="Handlers\Health.fs" />
     <Compile Include="Handlers\Tenants.fs" />
@@ -18,6 +19,7 @@
     <Compile Include="Handlers\SlaClauses.fs" />
     <Compile Include="Handlers\Breaches.fs" />
     <Compile Include="Handlers\Ledger.fs" />
+    <Compile Include="Handlers\Settlements.fs" />
     <Compile Include="Handlers\Audit.fs" />
     <Compile Include="HubIngress.fs" />
     <Compile Include="Ui\Html.fs" />
@@ -49,6 +51,8 @@
     <ProjectReference Include="..\Slapen.Audit\Slapen.Audit.fsproj" />
     <ProjectReference Include="..\Slapen.Data\Slapen.Data.fsproj" />
     <ProjectReference Include="..\Slapen.Domain\Slapen.Domain.fsproj" />
+    <ProjectReference Include="..\Slapen.Ecosystem\Slapen.Ecosystem.fsproj" />
+    <ProjectReference Include="..\Slapen.Jobs\Slapen.Jobs.fsproj" />
     <ProjectReference Include="..\Slapen.Templates\Slapen.Templates.fsproj" />
     <ProjectReference Include="..\Slapen.Tenants\Slapen.Tenants.fsproj" />
   </ItemGroup>

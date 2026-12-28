@@ -4,11 +4,13 @@ open System
 open Giraffe
 open Microsoft.AspNetCore.Http
 open Npgsql
+open Slapen.Api
 open Slapen.Api.Middleware
 open Slapen.Application
 open Slapen.Audit
 open Slapen.Data
 open Slapen.Domain
+open Slapen.Ecosystem
 
 [<CLIMutable>]
 type CreateManualBreachRequest =
@@ -23,6 +25,9 @@ type CreateManualBreachRequest =
 [<CLIMutable>]
 type ReverseBreachRequest = { ReasonNotes: string }
 
+[<CLIMutable>]
+type DisputeBreachRequest = { Reason: string }
+
 [<RequireQualifiedAccess>]
 module Breaches =
     let private breachDto (row: BreachEventRow) =
@@ -36,6 +41,24 @@ module Breaches =
            observedAt = row.ObservedAt
            reportedAt = row.ReportedAt
            status = row.Status |}
+
+    let list: HttpHandler =
+        fun next ctx ->
+            task {
+                let dataSource = ctx.GetService<NpgsqlDataSource>()
+                let scope = TenantAuth.requireScope ctx
+
+                let limit =
+                    match ctx.TryGetQueryStringValue "limit" with
+                    | Some value ->
+                        match Int32.TryParse value with
+                        | true, parsed -> Response.clampLimit parsed
+                        | _ -> 50
+                    | None -> 50
+
+                let! rows = BreachEventRowsRepository.list dataSource scope limit
+                return! json {| items = rows |> List.map breachDto |} next ctx
+            }
 
     let createManual: HttpHandler =
         fun next ctx ->
@@ -106,6 +129,9 @@ module Breaches =
                 | AccrualWorker.Outcome.CalculationFailed error ->
                     return! Response.badRequest $"Penalty calculation failed: {error}" next ctx
                 | AccrualWorker.Outcome.Accrued ids ->
+                    let settings = ctx.GetService<EcosystemSettings>()
+                    do! EcosystemSideEffects.onBreachAccrued dataSource scope settings breachId ids DateTimeOffset.UtcNow
+
                     let! _ =
                         AuditRecorder.record
                             dataSource
@@ -123,6 +149,45 @@ module Breaches =
                                ledgerEntryIds = ids |}
                             next
                             ctx
+            }
+
+    let dispute breachId : HttpHandler =
+        fun next ctx ->
+            task {
+                let dataSource = ctx.GetService<NpgsqlDataSource>()
+                let settings = ctx.GetService<EcosystemSettings>()
+                let scope = TenantAuth.requireScope ctx
+                let! request = ctx.BindJsonAsync<DisputeBreachRequest>()
+
+                let reason =
+                    if String.IsNullOrWhiteSpace request.Reason then
+                        "Counterparty disputed breach"
+                    else
+                        request.Reason.Trim()
+
+                let now = DateTimeOffset.UtcNow
+                let! outcome = DisputeResolver.openDispute dataSource scope breachId reason None now
+
+                match outcome with
+                | DisputeResolver.Outcome.NotFound -> return! Response.notFound next ctx
+                | DisputeResolver.Outcome.InvalidTransition status ->
+                    return! Response.conflict $"Breach cannot be disputed from status '{status}'." next ctx
+                | DisputeResolver.Outcome.DisputeOpened ->
+                    do! EcosystemSideEffects.onDisputeOpened dataSource scope settings breachId reason now
+
+                    let! _ =
+                        AuditRecorder.record
+                            dataSource
+                            scope
+                            { Actor = AuditActor.System "api"
+                              Action = "breach.disputed"
+                              EntityKind = "breach_event"
+                              EntityId = breachId
+                              BeforeStateJson = None
+                              AfterStateJson = None }
+
+                    return! json {| status = "disputed"; breachId = breachId |} next ctx
+                | other -> return! Response.badRequest $"Dispute failed: {other}" next ctx
             }
 
     let reverse breachId : HttpHandler =

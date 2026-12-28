@@ -12,6 +12,9 @@ module InvoiceReconClient =
     let create httpClient config =
         { Http = EcosystemHttpClient.create httpClient config }
 
+    let isEnabled client =
+        EcosystemHttpClient.isEnabled client.Http
+
     let private parseId body =
         if String.IsNullOrWhiteSpace body then
             ""

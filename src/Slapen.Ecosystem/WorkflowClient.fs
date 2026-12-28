@@ -10,6 +10,9 @@ module WorkflowClient =
     let create httpClient config =
         { Http = EcosystemHttpClient.create httpClient config }
 
+    let isEnabled client =
+        EcosystemHttpClient.isEnabled client.Http
+
     let triggerDisputeEscalation client idempotencyKey payloadJson : Task<Result<unit, string>> =
         task {
             let! result =

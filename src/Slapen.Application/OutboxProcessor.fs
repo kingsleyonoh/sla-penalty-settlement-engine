@@ -17,6 +17,12 @@ type OutboxProcessResult = { Done: int; Failed: int; Dead: int }
 module OutboxProcessor =
     let private leaseOwner = sprintf "in-process-%s" Environment.MachineName
 
+    let private retryDelaySeconds (options: OutboxProcessorOptions) (attempts: int) =
+        let baseDelay = max 1 options.RetryDelaySeconds
+        let exponent = min (max 0 attempts) 8
+        let computed = float baseDelay * Math.Pow(2.0, float exponent)
+        min 3600.0 computed
+
     let processDue
         (dataSource: NpgsqlDataSource)
         (options: OutboxProcessorOptions)
@@ -31,7 +37,13 @@ module OutboxProcessor =
             let mutable deadCount = 0
 
             for message in leased do
-                let! handled = handler message
+                let! handled =
+                    task {
+                        try
+                            return! handler message
+                        with ex ->
+                            return Error $"outbox_handler_exception: {ex.Message}"
+                    }
 
                 match handled with
                 | Ok() ->
@@ -40,7 +52,7 @@ module OutboxProcessor =
                     if marked then
                         doneCount <- doneCount + 1
                 | Error error ->
-                    let nextRunAt = now.AddSeconds(float options.RetryDelaySeconds)
+                    let nextRunAt = now.AddSeconds(retryDelaySeconds options message.Attempts)
 
                     let! status =
                         OutboxRepository.markFailed dataSource message.Id options.MaxAttempts error nextRunAt now

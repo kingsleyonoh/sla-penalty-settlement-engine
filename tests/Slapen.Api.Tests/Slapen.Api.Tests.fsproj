@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="IntegrationFixture.fs" />
     <Compile Include="ApiIntegrationTests.fs" />
+    <Compile Include="JobsAndEcosystemApiTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

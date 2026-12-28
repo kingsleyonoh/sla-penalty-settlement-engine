@@ -10,6 +10,9 @@ module VpiClient =
     let create httpClient config =
         { Http = EcosystemHttpClient.create httpClient config }
 
+    let isEnabled client =
+        EcosystemHttpClient.isEnabled client.Http
+
     let emitSignal client payloadJson : Task<Result<unit, string>> =
         task {
             let! result = EcosystemHttpClient.sendJson client.Http HttpMethod.Post "/api/signals" None payloadJson
